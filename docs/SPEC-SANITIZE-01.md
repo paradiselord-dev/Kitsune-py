@@ -6,7 +6,7 @@
 | **Identificador** | `SPEC-SANITIZE-01` |
 | **Versión de especificación** | `1.0` (Base de implementación para `Kitsune-py v0.7.0`) |
 | **Fecha** | `2026-12-22` |
-| **Estado** | Aprobada para implementación (Sesión 5A) |
+| **Estado** | Implementada en `feat/sanitize` (`v0.7.0-dev`, `81/81` tests locales) |
 | **Ámbito** | Procesamiento local previo a diagnóstico remoto (*PCAP-as-a-Service* / auditoría OT/SCADA) |
 | **Dependencias externas** | Ninguna (*Python 3.10+ stdlib only*, sin alteración de `uv.lock`) |
 
@@ -252,4 +252,5 @@ La implementación se considerará cerrada (DoD de la Sesión 5A) únicamente cu
 6. **Clasificación jurídica y `leak_check` *fail-closed*:** `classification == "anonymized"` por defecto, `"pseudonymized"` con `--map-out` o `--key-file`, `leak_check_passed == True` en casos válidos y borrado + código de salida `!= 0` ante fuga inyectada en test.
 7. **Invariancia matemática NDSS 2018 (prueba reina):** Al ejecutar `Kitsune` sobre una traza sintética multi-flujo (`802.1Q` + ARP + TCP/UDP/Modbus) antes y después de `kitsune sanitize`, verificar que:
    $$\max_t \left| \text{RMSE}_{\text{orig}}(t) - \text{RMSE}_{\text{san}}(t) \right| < 10^{-12}$$
+   > **Nota de implementación (`v0.7.0-dev`):** `extractor.py` convierte `frame.time_epoch` a `float64` (paso ~`238.4 ns` en $[2^{30}, 2^{31})$), de modo que desplazar $t_0$ puede introducir diferencias sub-microsegundo en $\Delta t$ dentro de `tshark`/`float()`. Por ello `test_dod7_kitsune_rmse_invariance_multiflow_ot` valida la invariancia `< 1e-12` con `--preserve-timestamps` y comprueba además que el desplazamiento por defecto conserva idénticos los $\Delta t$ enteros en microsegundos en disco (el parseo relativo con `Decimal` en `extractor.py` se abordará en un PR independiente). La proyección Crypto-PAn actual preserva prefijos `/24` en `16,384` huecos de `100.64.0.0/10` con *fallback* lineal de 22 bits por encima de ese umbral.
 8. **Portabilidad CLI y `--strict`:** Verificación de `kitsune sanitize --help` bajo `NO_COLOR=1`/`TERM=dumb` (recortando bordes Rich) y aborto controlado de `--strict` ante tramas IPv6/LLDP.

@@ -1036,6 +1036,163 @@ def live_command(
     if out_file is not None:
         console.print(f"[dim]• Telemetry saved :[/dim] [cyan]{out_file.resolve()}[/cyan]\n")
 
+# =====================================================================
+# SUBCOMANDO: kitsune sanitize
+# =====================================================================
+@app.command(name="sanitize")
+def sanitize_command(
+    input_pcap: Path = typer.Option(
+        ...,
+        "--input",
+        "-i",
+        exists=True,
+        readable=True,
+        dir_okay=False,
+        help="Input .pcap or .pcapng file (homogeneous Ethernet linktype).",
+    ),
+    output_pcap: Path = typer.Option(
+        ...,
+        "--out",
+        "-o",
+        help="Destination path for the sanitized classic .pcap file.",
+    ),
+    payload_mode: str = typer.Option(
+        "zero",
+        "--payload-mode",
+        help="L7 payload policy: 'zero' (full wipe) or 'ot-headers' (keep Modbus/TCP MBAP+FC).",
+    ),
+    preserve_timestamps: bool = typer.Option(
+        False,
+        "--preserve-timestamps",
+        help="Keep original timestamps instead of shifting t0 to 2020-01-01T00:00:00Z.",
+    ),
+    preserve_vlan: bool = typer.Option(
+        False,
+        "--preserve-vlan",
+        help="Keep original 802.1Q VLAN IDs instead of bijective remapping (100..4094).",
+    ),
+    key_file: Optional[Path] = typer.Option(
+        None,
+        "--key-file",
+        exists=True,
+        readable=True,
+        dir_okay=False,
+        help="Optional local 32-byte raw or 64-hex key file for consistent pseudonymization.",
+    ),
+    manifest: Optional[Path] = typer.Option(
+        None,
+        "--manifest",
+        help="JSON chain-of-custody manifest path (defaults to <out>.manifest.json).",
+    ),
+    map_out: Optional[Path] = typer.Option(
+        None,
+        "--map-out",
+        help="Optional local reversible map path (chmod 0600 on POSIX; sets pseudonymized).",
+    ),
+    strict: bool = typer.Option(
+        False,
+        "--strict",
+        help="Fail with exit code != 0 on unsupported EtherTypes instead of dropping them.",
+    ),
+    force: bool = typer.Option(
+        False,
+        "--force",
+        "-f",
+        help="Overwrite output PCAP if it already exists.",
+    ),
+) -> None:
+    """Anonymize/pseudonymize PCAP/PCAPNG traces locally per SPEC-SANITIZE-01."""
+    from kitsune.sanitize import SanitizeLeakError, sanitize_pcap
+
+    if payload_mode not in ("zero", "ot-headers"):
+        console.print(
+            f"[red][!] Invalid --payload-mode '{payload_mode}'. Use 'zero' or 'ot-headers'.[/red]"
+        )
+        raise typer.Exit(code=2)
+
+    src_resolved = input_pcap.resolve()
+    dst_resolved = output_pcap.resolve()
+    manifest_path = manifest if manifest is not None else Path(f"{output_pcap}.manifest.json")
+
+    if src_resolved == dst_resolved:
+        console.print("[red][!] Error: input and output PCAP paths must differ.[/red]")
+        raise typer.Exit(code=2)
+
+    if map_out is not None and map_out.resolve() in {
+        src_resolved,
+        dst_resolved,
+        manifest_path.resolve(),
+    }:
+        console.print(
+            "[red][!] Error: --map-out must point to a distinct local file path.[/red]"
+        )
+        raise typer.Exit(code=2)
+
+    if output_pcap.exists() and not force:
+        console.print(
+            f"[red][!] Error: output file '{output_pcap}' already exists. "
+            "Use --force to overwrite.[/red]"
+        )
+        raise typer.Exit(code=2)
+
+    t0 = time.perf_counter()
+    try:
+        report = sanitize_pcap(
+            input_pcap,
+            output_pcap,
+            payload_mode=payload_mode,  # type: ignore[arg-type]
+            preserve_timestamps=preserve_timestamps,
+            preserve_vlan=preserve_vlan,
+            key_file=key_file,
+            manifest_path=manifest_path,
+            map_out=map_out,
+            strict_mode=strict,
+        )
+    except SanitizeLeakError as exc:
+        console.print(f"[red][!] FAIL-CLOSED: {exc}[/red]")
+        raise typer.Exit(code=2)
+    except ValueError as exc:
+        console.print(f"[red][!] Sanitization failed: {exc}[/red]")
+        raise typer.Exit(code=2)
+
+    elapsed = time.perf_counter() - t0
+    c = report.counters
+
+    summary = Table(
+        title="Kitsune PCAP Sanitization Audit (SPEC-SANITIZE-01)",
+        show_header=True,
+        header_style="bold cyan",
+    )
+    summary.add_column("Metric", style="bold")
+    summary.add_column("Value")
+    summary.add_row("Classification", report.classification)
+    summary.add_row("Packets Read / Written", f"{c.packets_read:,} / {c.packets_written:,}")
+    summary.add_row("Packets Dropped (Unsupported)", f"{c.packets_dropped_unsupported:,}")
+    summary.add_row("Unique IPv4 Rewritten (100.64.0.0/10)", f"{c.unique_ipv4_rewritten:,}")
+    summary.add_row("Unique MAC Rewritten (IEEE 802 LAA)", f"{c.unique_mac_rewritten:,}")
+    summary.add_row("Payload Mode", report.payload_mode)
+    summary.add_row("Timestamps Shifted", "Yes (2020-01-01Z)" if report.timestamps_shifted else "No")
+    summary.add_row("VLAN 802.1Q Remapped", "Yes (100..4094)" if report.vlan_remapped else "No")
+    summary.add_row("Key Mode", report.key_mode)
+    summary.add_row("Post-Write leak_check", "PASS (0 leaks)" if report.leak_check_passed else "FAIL")
+    summary.add_row("Input SHA-256", report.input_sha256)
+    summary.add_row("Output SHA-256", report.output_sha256)
+    summary.add_row("Elapsed Time", f"{elapsed:.3f} s")
+    console.print(summary)
+
+    if map_out is not None:
+        console.print(
+            "[yellow][!] WARNING: CONFIDENTIAL LOCAL MAPPING ONLY - "
+            "DO NOT UPLOAD TO CLOUD OR THIRD PARTIES.[/yellow]"
+        )
+        if os.name == "nt":
+            console.print(
+                "[yellow][!] Windows note: verify restrictive NTFS ACLs on --map-out.[/yellow]"
+            )
+
+    console.print(f"[green][✓] Sanitized PCAP saved:[/green] [cyan]{dst_resolved}[/cyan]")
+    console.print(f"[green][✓] Audit manifest saved:[/green] [cyan]{manifest_path.resolve()}[/cyan]\n")
+
 def _render_plot(
     scores: list[float],
     tau: float,

@@ -56,9 +56,10 @@ Kitsune-py/
 ├── src/kitsune/
 │   ├── __init__.py            # Public package interface (Kitsune, __version__)
 │   ├── __main__.py            # Module execution entrypoint (python -m kitsune)
-│   ├── cli.py                 # Unified CLI entrypoint (kitsune demo, run, eval, live)
+│   ├── cli.py                 # Unified CLI entrypoint (kitsune demo, run, eval, live, sanitize)
 │   ├── engine.py              # Core streaming orchestrator
 │   ├── metrics.py             # NDSS 2018 forensic metrics (AUC, EER, TPR@FPR)
+│   ├── sanitize.py            # Stdlib PCAP/PCAPNG anonymizer (SPEC-SANITIZE-01)
 │   ├── siem.py                # SIEM NDJSON v1.0 & ArcSight CEF:0 event/health formatters
 │   ├── threshold.py           # Log-normal thresholding & low-variance SCADA guard
 │   ├── features/
@@ -73,7 +74,7 @@ Kitsune-py/
 │       ├── kitnet.py          # Two-layer O(k^2) online autoencoder ensemble
 │       └── utils.py           # Numerical activations & helper routines
 ├── deploy/                    # Hardened systemd unit (CAP_NET_RAW) & sensor env template
-├── tests/                     # 69 deterministic unit, BPF, SIEM, soak, live-capture & CLI tests
+├── tests/                     # 81 deterministic unit, BPF, SIEM, soak, live-capture, sanitize & CLI tests
 ├── scripts/                   # Cross-engine benchmarks, SPAN/soak audit & OT Modbus/TCP tools
 ├── docs/                      # Architecture memos, GRD/EQF-7 corpus & live SPAN benchmarks
 ├── CHANGELOG.md               # Release history from v0.2.0 through v0.6.0
@@ -106,7 +107,7 @@ Engineers comparing this implementation against the foundational NDSS 2018 paper
 * [`FIELD-01`: Manual Práctico de Campo (`LAB-LNX-02`, SPAN Pasivo y Gobernanza CI)](docs/DOC-OPS-KITSUNE-FIELD-01.md): Runbook operativo consolidado de interfaz promiscua `0 TX`, disciplina `uv`, calibración `kitsune live` y flujo dual `origin`/`upstream`.
 * [`ACTA-4B`: Acta de Validación de Campo — Bloque 4B (SPAN Pasivo + Soak Test)](docs/acta-bloque-4b.md): Certificación extremo a extremo en `LAB-KITSUNE-01` (`ens192`, `802.1Q` + Modbus/TCP, `0 TX`, `kernel_drops: 0`), custodia SHA-256 y *soak* de 300 s (`~161.4 MiB` RSS).
 * [`BACKLOG-4B`: Lecciones Aprendidas y Backlog Técnico (Pre-`v0.6.0`)](docs/lessons-learned-and-backlog.md): Análisis de causa raíz de campo (ESXi `vSwitch`, `AF_NETLINK`, ruido L2/STP, `nic_rx_dropped` vs. `kernel_drops`, *warm-up* RSS) y parches priorizados (`BK-4B-01`–`BK-4B-06`).
-* [`SPEC-SANITIZE-01`: Especificación Técnica de `kitsune sanitize` (Planificado `v0.7.0`)](docs/SPEC-SANITIZE-01.md): Diseño de anonimización/seudonimización local de PCAPs alineado con RFC 6235/6598, IEEE 802 LAA, ISO/IEC 20889/27037, NIST SP 800-86, RGPD/ENISA y NIS2, con invariancia matemática sobre `AfterImage`/`KitNET`.
+* [`SPEC-SANITIZE-01`: Especificación Técnica de `kitsune sanitize` (Implementado `v0.7.0-dev`)](docs/SPEC-SANITIZE-01.md): Diseño de anonimización/seudonimización local de PCAPs alineado con RFC 6235/6598, IEEE 802 LAA, ISO/IEC 20889/27037, NIST SP 800-86, RGPD/ENISA y NIS2, con invariancia matemática sobre `AfterImage`/`KitNET`.
 
 ---
 
@@ -224,6 +225,32 @@ sudo .venv/bin/kitsune live \
 | `--tau` | `float` | `None` | Optional fixed RMSE alert threshold (skips automatic calibration) |
 | `-m, --max-ae` | `int` | `10` | `corClust` maximum subspace dimension bound (`m <= 10`) |
 
+### 5. Local PCAP/PCAPNG Sanitizer (`kitsune sanitize`)
+Anonymizes or pseudonymizes classic `.pcap` and homogeneous Ethernet `.pcapng` captures **locally** (stdlib-only, zero new dependencies) before sharing traces for remote audit (`SPEC-SANITIZE-01`):
+
+```bash
+uv run kitsune sanitize \
+  --input planta_raw.pcap \
+  --out planta_anon.pcap \
+  --payload-mode zero \
+  --manifest planta_anon.manifest.json
+```
+
+| Parameter | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `-i, --input` | `Path` | *Required* | Input `.pcap` or homogeneous Ethernet `.pcapng` capture |
+| `-o, --out` | `Path` | *Required* | Destination path for the sanitized canonical `.pcap` (LE) |
+| `--payload-mode` | `str` | `zero` | `zero` (full L7 wipe) or `ot-headers` (retain Modbus/TCP `502` MBAP + FC) |
+| `--preserve-timestamps` | `bool` | `False` | Keep original timestamps instead of shifting `t0` to `2020-01-01T00:00:00Z` |
+| `--preserve-vlan` | `bool` | `False` | Keep original `802.1Q` VIDs instead of bijective remapping (`100..4094`) |
+| `--key-file` | `Path` | `None` | Local 32-byte raw or 64-hex key file (sets `pseudonymized`) |
+| `--manifest` | `Path` | `<out>.manifest.json` | Auditable JSON chain-of-custody manifest (SHA-256, counts, `leak_check`) |
+| `--map-out` | `Path` | `None` | Optional local reversible map (`0600` on POSIX; sets `pseudonymized`) |
+| `--strict` | `bool` | `False` | Abort with exit code `2` on unsupported EtherTypes instead of dropping |
+| `-f, --force` | `bool` | `False` | Overwrite output PCAP if it already exists |
+
+> **Runtime note:** Every run executes a post-write fail-closed `leak_check` (deleting the output and exiting `2` on any IPv4/MAC match). In `extractor.py`, Epoch timestamp parsing currently uses IEEE 754 `float64` (~238.4 ns ULP around 2020–2026); `AfterImage`/`KitNET` `< 1e-12` invariance is verified with `--preserve-timestamps`, while default shifted traces preserve exact integer $\Delta t$ values on disk.
+
 ---
 
 ## Empirical Benchmarks: Mirai Botnet & Live OT/SCADA Detection
@@ -304,7 +331,7 @@ Validated live on `enp3s0` (`PROMISC=ON`, no IP, `span-direction rx`) without in
 
 ## Testing & CI Pipeline
 
-The automated test suite (`69` deterministic tests) covers incremental damped statistics, correlation clustering, stochastic autoencoder training, log-normal calibration and low-variance guards, kernel cBPF compilation and `SO_ATTACH_FILTER` attachment, SIEM `NDJSON v1.0`/`CEF:0` formatting, memory pruning, forensic metrics, live `AF_PACKET`/L2/802.1Q parsing, soak-test telemetry (`soak_telemetry.py`), and Windows/Linux CLI portability (`cp1252` & ANSI-safe output):
+The automated test suite (`81` deterministic tests) covers incremental damped statistics, correlation clustering, stochastic autoencoder training, log-normal calibration and low-variance guards, kernel cBPF compilation and `SO_ATTACH_FILTER` attachment, SIEM `NDJSON v1.0`/`CEF:0` formatting, memory pruning, forensic metrics, live `AF_PACKET`/L2/802.1Q parsing, RFC 6598/LAA/PCAPNG sanitization with fail-closed leak checks and RMSE invariance, soak-test telemetry (`soak_telemetry.py`), and Windows/Linux CLI portability (`cp1252` & ANSI-safe output):
 
 ```bash
 uv run pytest tests/ -v --tb=short --cov=kitsune --cov-report=term-missing

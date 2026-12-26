@@ -10,6 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Local PCAP/PCAPNG Sanitizer (`SPEC-SANITIZE-01`, `src/kitsune/sanitize.py`, `src/kitsune/cli.py`):**
+  - Added stdlib-only streaming anonymizer/pseudonymizer supporting classic `.pcap` (LE/BE, µs/ns) and homogeneous Ethernet `.pcapng` (`SHB`/`IDB`/`EPB`) normalized to canonical little-endian `.pcap`.
+  - Implemented Crypto-PAn `/24` prefix-preserving IPv4 projection into `100.64.0.0/10` (RFC 6598, `16,384` `/24` slots with linear 22-bit fallback; specials intact), bijective IEEE 802 LAA MAC rewriting (`0x02`, preserving null/broadcast/multicast), and bijective `802.1Q`/QinQ VLAN remapping (`100..4094`, opt-out `--preserve-vlan`).
+  - Closed secondary leaks by default: zeroed L7 payloads (`--payload-mode zero`, or `ot-headers` retaining Modbus/TCP `502` MBAP + FC), cleared IPv4 options, TCP `TSval`/`TSecr`, ICMP error bodies (`3,4,5,11,12`), and Ethernet padding (*EtherLeak*), recalculating IPv4/TCP/UDP/ICMP checksums.
+  - Added synthetic timestamp shifting (`t0 -> 2020-01-01T00:00:00Z`, opt-out `--preserve-timestamps`), unsupported EtherType dropping with `--strict` abort, automatic JSON custody manifest (`anonymized` vs. `pseudonymized`), fail-closed post-write `verify_no_leaks()` (deletes output and exits `2` on match), and optional `--map-out` (`0600` on POSIX).
+  - Certified DoD 1–8 across `12` new unit/CLI/integration tests (`81` deterministic tests passing locally), including `AfterImage` $\mathbb{R}^{100}$ and `KitNET` RMSE invariance (`rtol=1e-12`) with `--preserve-timestamps` plus exact integer $\Delta t$ preservation on shifted traces.
 - **NIC Edge-Drop Visibility (`BK-4B-06`, `src/kitsune/features/live.py`, `src/kitsune/siem.py`, `src/kitsune/cli.py`):**
   - Added portable `sysfs` `rx_dropped` counter reading (`read_interface_rx_dropped`) with safe reset clamping (`max(0, end - start)`) and `None`/`N/A` fallback on non-Linux hosts.
   - Exposed `nic_rx_dropped_delta` in closing `session_summary` (`NDJSON v1.0`) and `KITSUNE-HEALTH-001` (`CEF:0` `cs4` / `cs4Label=NicRxDroppedDelta`, intermediate severity `3` preserving `tx_delta` and `kernel_drops` precedence).
